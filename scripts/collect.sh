@@ -12,17 +12,19 @@ mkdir -p "$(dirname "$LOCK")" "$(dirname "$LOG")"
 exec 9>"$LOCK"
 if ! flock -n 9; then
   printf '%s skip: already running\n' "$(date -Is)" >>"$LOG"
-  exit 0
-fi
+    exit 0
+    fi
 
-AUTH=()
-if [ -n "$SECRET" ]; then
-  AUTH=(-H "Authorization: Bearer ${SECRET}")
-fi
+    if [ -z "$SECRET" ]; then
+      printf '%s error: COLLECT_SECRET is missing\n' "$(date -Is)" >>"$LOG"
+        exit 1
+        fi
+        AUTH=(-H "Authorization: Bearer ${SECRET}")
 
-# Vercel Hobby 서버리스 상한 60초. 여유를 두고 끊는다.
-{
-  printf '%s ' "$(date -Is)"
-  curl -sS -X POST --max-time 55 "${AUTH[@]}" "$URL" || printf '{"ok":false,"status":"error","note":"curl failed"}'
-  printf '\n'
-} >>"$LOG" 2>&1
+        # Vercel Hobby 서버리스 상한 60초. 여유를 두고 끊는다.
+        {
+          printf '%s ' "$(date -Is)"
+            curl -sS -X POST --max-time 55 "${AUTH[@]}" "$URL" || printf '{"ok":false,"status":"error","note":"curl failed"}'
+              printf '\n'
+              } >>"$LOG" 2>&1
+              
