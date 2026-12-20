@@ -753,8 +753,13 @@ export async function collectOnce(): Promise<CollectResult> {
         runStage(e, "general", () => true);
       }
       // 2) tipLane 예약: 2슬롯 (미사용분은 드레인·반환 단계로).
+      // 프로덕션 루프 2라운드: isTipTitle 적중 후보를 소스 라벨 후보보다
+      // 먼저 뽑는다 — tipLane 소스에는 팁이 아닌 일반 뉴스도 섞여 있다.
       let tipSlotsUsed = 0;
-      for (const e of entries) {
+      const tipStageOrder = [...entries].sort(
+        (x, y) => Number(isTipTitle(y.title)) - Number(isTipTitle(x.title)),
+      );
+      for (const e of tipStageOrder) {
         if (tipSlotsUsed >= TIP_RESERVE || fresh.length >= BATCH_MAX) break;
         if (!e.tipLane || decided.has(e.sourceUrl)) continue;
         if (capPool.includes(e)) continue; // 이미 풀에 있음 — 드레인 단계에서 본다.
@@ -956,6 +961,10 @@ export async function collectOnce(): Promise<CollectResult> {
       const classified = settled.map((r, i) =>
         r.status === "fulfilled" ? r.value : llmFailureHold(fresh[i], "llm-fail"),
       );
+      // 프로덕션 루프 2라운드: 편입 집합은 거버너 강등 전에 한 번만 고른다.
+      // 거버너 내부 선택과 같은 헬퍼·같은 시점이라 시뮬레이션과 실제 삽입
+      // 집합이 어긋나지 않는다.
+      const insertionSet = new Set(selectInsertionCandidates(classified, newCap));
       // Phase 1: 등급 거버너 — 편입 대상에 최근 40건 비율 12~18% 적용.
       // 비율 이탈은 govSignal로만 남긴다 (자동 강등은 상한 초과 일반 승격분 한정).
       const gov = applyGovernor(classified, existingItems, newCap);
@@ -1057,8 +1066,9 @@ export async function collectOnce(): Promise<CollectResult> {
           ledgerPush(dropRow(stage));
           continue;
         }
-        // P0-2: 분류 뒤 컷오프 — keep=true 중 상위 newCap건만 편입 (entries는 byDeskPriority 정렬 순서 유지)
-        if (inserted >= newCap) {
+        // 분류 뒤 컷오프 — 거버너와 같은 헬퍼로 고른 편입 집합만 넣는다
+        // (팁 보장 포함, 프로덕션 루프 2라운드).
+        if (!insertionSet.has(payload)) {
           skipped += 1;
           stats.dropNewCap += 1;
           ledgerPush(dropRow("newCap"));
@@ -1073,7 +1083,9 @@ export async function collectOnce(): Promise<CollectResult> {
           }
           srcCounts(payload.source).inserted += 1;
           if (entry.lane === "drain") stats.drainInserted = (stats.drainInserted ?? 0) + 1;
-          if (entry.lane === "tip") stats.tipSlotInserted = (stats.tipSlotInserted ?? 0) + 1;
+          // 팁 레인 경유뿐 아니라 편입 보장으로 들어온 팁도 센다 (2라운드).
+          if (entry.lane === "tip" || payload.tip)
+            stats.tipSlotInserted = (stats.tipSlotInserted ?? 0) + 1;
           if (entry.lane === "lowfreq") stats.lowFreqInserted = (stats.lowFreqInserted ?? 0) + 1;
         } else {
           skipped += 1;
@@ -1578,9 +1590,43 @@ function fixBareEnding(s: string): string {
  * 후보로 승격한다. [팁] 등급 판정 자체는 기존 데스크(Pass 1 tip)가 담당.
  */
 export function isTipTitle(title: string): boolean {
-  return /오픈소스|프롬프트|튜토리얼|가이드|사용법|설정법|무료\s*(모델|공개)|로컬\s*LLM|cookbook|how\s*to|tutorial|cheat\s*sheet|치트시트/i.test(
+  // 프로덕션 루프 2라운드: 오픈 웨이트·MCP·플레이그라운드·코드 공개·CLI를
+  // 보수적으로 추가했다 (github·tool 단독은 PR 공지가 많아 제외).
+  return /오픈소스|프롬프트|튜토리얼|가이드|사용법|설정법|무료\s*(모델|공개)|로컬\s*LLM|cookbook|how\s*to|tutorial|cheat\s*sheet|치트시트|오픈\s*웨이트|open\s*weights?|\bMCP\b|플레이그라운드|코드\s*공개|\bCLI\b/i.test(
     title,
   );
+}
+
+/** 프로덕션 루프 2라운드: 후속 국면 허용 시간 하한 (정책 조정 지점).
+ *  첫 보도와 다른 국면(철회·보안 논란·가이드·벤치마크·가격)으로 이 시간
+ *  뒤에 나온 기사는 같은 사건 후속으로 보고 유사 차단을 하지 않는다. */
+export const FOLLOWUP_MIN_GAP_MS = 6 * 60 * 60 * 1000;
+
+const FOLLOWUP_FACETS: [string, RegExp][] = [
+  // 동의어 재서술(취약점↔보안 결함 등)이 국면 차이로 오인되지 않게
+  // 같은 국면 표현을 함께 묶는다 (Codex 검토 P2).
+  ["incident", /장애|반박|논란|유출|노출|취약점|보안\s*결함|보안\s*문제|해킹|제재|소송/],
+  // 대응 국면은 사고 국면과 분리한다 — 취약점 보도 뒤 서비스 종료는
+  // 실제 후속이다 (Codex 재검토 P2).
+  ["response", /철회|중단|서비스\s*종료/],
+  ["tip", /오픈소스|가이드|튜토리얼|사용법|활용법|프롬프트|무료\s*공개|cookbook|how\s*to/i],
+  ["eval", /벤치마크|신기록|최고 성능|성능 1위/],
+  ["pricing", /가격|요금|인하|인상/],
+];
+
+function followupFacets(title: string): Set<string> {
+  const out = new Set<string>();
+  for (const [name, re] of FOLLOWUP_FACETS) if (re.test(title)) out.add(name);
+  return out;
+}
+
+/** 한쪽에만 있는 국면이 있는가 — 양쪽 다 같은 국면이면 후속이 아니라 중복이다. */
+export function hasAsymmetricFacet(a: string, b: string): boolean {
+  const fa = followupFacets(a);
+  const fb = followupFacets(b);
+  for (const f of fb) if (!fa.has(f)) return true;
+  for (const f of fa) if (!fb.has(f)) return true;
+  return false;
 }
 
 export function tooSimilar(a: string, b: string, da?: number, db?: number): boolean {
@@ -1594,6 +1640,17 @@ export function tooSimilar(a: string, b: string, da?: number, db?: number): bool
   // 가드와 정합). 날짜가 없으면(미상) 기존 판정을 유지한다.
   if (da != null && db != null && Math.abs(da - db) > 72 * 3600 * 1000) return false;
   if (fa.length >= 12 && fb.length >= 12 && (fa.includes(fb) || fb.includes(fa))) return true;
+  // 프로덕션 루프 2라운드: 후속 국면 허용 — fold 일치·포함은 위에서 이미
+  // 중복으로 확정했고, 그 아래 앵커·토큰 차단만 국면 비대칭으로 우회한다.
+  // 동시간대 매체 간 베껴쓰기는 시간 하한으로 계속 막는다.
+  if (
+    da != null &&
+    db != null &&
+    Math.abs(da - db) >= FOLLOWUP_MIN_GAP_MS &&
+    hasAsymmetricFacet(a, b)
+  ) {
+    return false;
+  }
   // 주제 앵커 규칙 (P1): 핵심 고유명사 2개 이상 공유 → 같은 사건
   if (sharesTopicAnchor(a, b, da, db)) return true;
   // 같은 사건을 다르게 쓴 제목: 핵심 토큰 겹침으로 잡는다.
@@ -1693,6 +1750,19 @@ function sharesTopicAnchor(a: string, b: string, da?: number, db?: number): bool
 /** B1: 재작성 경로의 LLM 실패·데드라인 보류 건수 싱크 (partial 집계용). */
 export type RewriteHoldSink = { deadline: number; llmFail: number };
 
+/**
+ * 프로덕션 루프 2라운드: 재작성 승격 예산. rewriteStale은 거버너 뒤에
+ * 돌아서 note→important 승격이 비율 상한을 우회할 수 있었다. 최근 40건
+ * 창에서 상한(18%)까지 남은 승격 가능 건수를 미리 센다.
+ */
+export function rewritePromotionBudget(recent: NewsItem[]): number {
+  const win = recent.filter((i) => !isSeedItem(i)).slice(0, GOVERNOR_WINDOW);
+  if (win.length === 0) return 0;
+  const maxTop = Math.floor(GOVERNOR_BAND_MAX * win.length);
+  const topCount = win.filter((i) => isTopGrade(i)).length;
+  return Math.max(0, maxTop - topCount);
+}
+
 export async function rewriteStale(
   existing: Awaited<ReturnType<typeof listNews>>,
   budget?: RetryBudget,
@@ -1713,11 +1783,19 @@ export async function rewriteStale(
       return aUrgent - bUrgent;
     })
     .slice(0, COLLECT_REWRITE_MAX);
+  // 프로덕션 루프 2라운드: 재작성 승격이 거버너 상한을 넘지 않게 예산을 둔다.
+  // 분류는 병렬로 하되 갱신 적용은 하드 게이트 승격부터 순서대로 한다 —
+  // 하드 게이트가 남은 자리를 채웠는데 일반 승격까지 허용되는 일을 막는다
+  // (Codex 검토 P2).
+  let promotionBudget = rewritePromotionBudget(existing);
+  type RewriteOutcome =
+    | { kind: "done"; count: number }
+    | { kind: "update"; item: (typeof stale)[number]; payload: IngestPayload };
   // 순차 처리 시 최대 3×25초=75초 → 병렬로 변경 (Vercel 60초 제한 대응)
-  const results = await Promise.all(
-    stale.map(async (item): Promise<number> => {
+  const outcomes = await Promise.all(
+    stale.map(async (item): Promise<RewriteOutcome> => {
       if (shouldDrop(item.title, item.summary) || shouldDrop(item.originalTitle, item.summary)) {
-        return (await deleteItem(item.id)) ? 1 : 0;
+        return { kind: "done", count: (await deleteItem(item.id)) ? 1 : 0 };
       }
       const payload = await timedClassifyEntry({
         title: item.originalTitle || item.title,
@@ -1737,17 +1815,35 @@ export async function rewriteStale(
             if (kinds.includes("deadline")) holdSink.deadline += 1;
             else holdSink.llmFail += 1;
           }
-          return 0;
+          return { kind: "done", count: 0 };
         }
       }
       if (payload.keep === false) {
-        return (await deleteItem(item.id)) ? 1 : 0;
+        return { kind: "done", count: (await deleteItem(item.id)) ? 1 : 0 };
       }
       payload.publishedAt = item.publishedAt;
-      return (await updateItem(item.id, payload)) ? 1 : 0;
+      return { kind: "update", item, payload };
     }),
   );
-  return results.reduce((a, b) => a + b, 0);
+  let total = 0;
+  const updates = outcomes
+    .filter((o): o is Extract<RewriteOutcome, { kind: "update" }> => o.kind === "update")
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.payload.hardGate)) - Number(Boolean(a.payload.hardGate)),
+    );
+  for (const o of outcomes) if (o.kind === "done") total += o.count;
+  for (const { item, payload } of updates) {
+    // 재작성 승격 상한 가드: 하드 게이트 승격도 예산을 먼저 차감하고,
+    // 일반 승격은 남은 예산이 있을 때만 허용한다.
+    if (item.grade === "note" && isTopGrade(payload)) {
+      if (payload.hardGate) promotionBudget -= 1;
+      else if (promotionBudget > 0) promotionBudget -= 1;
+      else payload.grade = "note";
+    }
+    if (await updateItem(item.id, payload)) total += 1;
+  }
+  return total;
 }
 
 // ============ dedupeExisting (P2): 기존 피드 중복 정리 ============
@@ -1945,18 +2041,43 @@ function isTopGrade(p: Pick<IngestPayload, "grade">): boolean {
   return p.grade === "important" || p.grade === "breaking";
 }
 
+/** 프로덕션 루프 2라운드: 편입 상한 안에서 보장하는 팁 자리 수 (정책
+ *  조정 지점 — 0으로 끄면 보장 없이 상위 순서대로만 편입한다). */
+export const TIP_GUARANTEE_IN_NEW_CAP = 1;
+
+/**
+ * 실제 편입될 페이로드 집합을 고른다. 거버너 시뮬레이션과 삽입 루프가
+ * 반드시 같은 함수를 써야 비율 계산과 실제 삽입이 일치한다.
+ * keep=true 상위 newCap건을 고르되, 그 안에 팁이 없고 뒤쪽에 팁 후보가
+ * 있으며 상위 안에 [참고]가 있으면 가장 뒤 [참고] 1건을 팁 후보와 바꾼다.
+ * [중요]/[속보]는 밀지 않고, 팁 후보가 없으면 자리를 일반 기사로 돌린다.
+ */
+export function selectInsertionCandidates(
+  payloads: IngestPayload[],
+  newCap: number,
+): IngestPayload[] {
+  const eligible = payloads.filter((p) => p.keep !== false);
+  const selected = eligible.slice(0, newCap);
+  if (TIP_GUARANTEE_IN_NEW_CAP <= 0 || selected.length < newCap) return selected;
+  if (selected.some((p) => p.tip)) return selected;
+  const tipCandidate = eligible.slice(newCap).find((p) => p.tip);
+  if (!tipCandidate) return selected;
+  for (let i = selected.length - 1; i >= 0; i--) {
+    if (selected[i].grade === "note") {
+      selected[i] = tipCandidate;
+      return selected;
+    }
+  }
+  return selected;
+}
+
 export function applyGovernor(
   payloads: IngestPayload[],
   recent: NewsItem[],
   newCap: number,
 ): GovernorResult {
-  // 삽입 루프와 동일 순서로 실제 편입될 건만 대상 (keep=true 상위 newCap건)
-  const willInsert: IngestPayload[] = [];
-  for (const p of payloads) {
-    if (p.keep === false) continue;
-    if (willInsert.length >= newCap) break;
-    willInsert.push(p);
-  }
+  // 삽입 루프와 같은 헬퍼로 실제 편입될 건만 대상 (팁 보장 포함)
+  const willInsert = selectInsertionCandidates(payloads, newCap);
   // 최종 창 시뮬레이션: 기존 + 신규를 publishedAt 순으로 합쳐 최근 40건만 남긴다.
   // 신규가 밀어내는 오래된 기사까지 반영해야 비율이 실제 피드와 일치한다
   // (Codex 리뷰 P1 — 46건으로 나눈 근사 금지).
@@ -2138,6 +2259,13 @@ export async function classifyEntry(entry: RawEntry, budget?: RetryBudget): Prom
     console.log(
       `[desk-guard] usedNames 형식 위반 수용 "${entry.title.slice(0, 50)}" — ${formLeft.map((v) => v.detail).join(" / ")}`,
     );
+  }
+  // 프로덕션 루프 2라운드: 엔티티 폴백이 영문 원제목을 그대로 실어 보내던
+  // 구멍 차단. 한글 2자 미만 제목은 삽입하지 않고 보류해 다음 회차에
+  // 다시 분류한다.
+  if (!/[가-힣]{2,}/.test(payload.title)) {
+    console.log(`[desk-hold] 한글 없는 제목 보류 "${payload.title.slice(0, 50)}"`);
+    return { ...payload, keep: false, held: true, holdKinds: ["entity"] };
   }
   return payload;
 }
