@@ -48,7 +48,11 @@ const CEREMONY_GUARD = /출범|연구소|연구센터|개소식|기념식/;
 const FRONTIER_LAB =
   /오픈AI|OpenAI|앤트로픽|Anthropic|클로드|구글|Google|딥마인드|DeepMind|제미나이|Gemini|딥시크|DeepSeek|xAI|그록|Grok|메타|Meta|라마|Llama|미스트랄|Mistral|엔비디아|NVIDIA|GPT-?\d|Gemini ?\d|Claude ?\d|Grok ?\d|LFM ?\d|Nemotron|Muse|Wonder|Argon|Qwen|Gemma/i;
 const FRONTIER_EVENT =
-  /출시|공개|발표|지원 시작|기본 적용|기본값|벤치마크|벤치|평가|1위|신기록|돌파|경신|98점|99점|100점|IPO|상장|매출|실적|장애|다운|단종|가격|인하|인상|launch(?:es|ed)?|releases?d?|unveil(?:s|ed)?|announces?d?|outage|benchmark/i;
+  /출시|공개|발표|지원 시작|기본 적용|기본값|벤치마크|벤치|평가|1위|신기록|돌파|경신|98점|99점|100점|IPO|상장|매출|실적|장애|다운|단종|가격|인하|인상|투자|인수|철회|보안 논란|결제 표준|난제 해결|launch(?:es|ed)?|releases?d?|unveil(?:s|ed)?|announces?d?|outage|benchmark/i;
+// 프로덕션 루프 2라운드 (2026-12-20): 투자·인수·철회·보안 논란·결제 표준·
+// 난제 해결을 추가했다. 프론티어 랩 주체 + importance>=70 조건이 이미
+// 붙어 있어 맨 키워드 승격이 아니다. 조직 개편 단독은 넣지 않는다
+// (일반 인사·조직 조정 과승격 방지 — 패널 Codex 반례).
 
 // 원제목 단독 승격용 강한 출시 신호 (29차 크로스 리뷰: announce/발표 같은 약한 신호는 제외 —
 // "OpenAI announces partnership" 류 협력 발표가 원제목만으로 승격되는 과승격 재현됨)
@@ -109,8 +113,8 @@ export const FACT_SYSTEM = `당신은 한국 AI 실무자용 뉴스 터미널 br
 
 사실 카드 필드
 - status: 사실의 확정 상태.
-  - "confirmed": 공식 발표·문서·수치로 확인된 사실.
-  - "claim": 특정 주체(회사·연구자·보도)의 주장·발표 수준. 검증이 끝나지 않았다.
+  - "confirmed": 공식 발표·문서·수치로 확인된 사실. 공식 발표·출시·조직 변경·공개 보고서 발표라는 사실 자체도 confirmed다.
+  - "claim": 미검증 성능·수익·난제 해결·비공식 추산처럼 검증이 끝나지 않은 주장만. 발표 사실 자체를 claim으로 태깅하지 말 것.
   - "allegation": 의혹·논란·혐의 제기. 사실로 확정되지 않았다.
 - entities: 기사에 등장하는 회사·제품·인물·법안 고유명사를 **원문 표기 그대로** (영문 원문이면 영문, 한글이면 한글). 임의로 음역하거나 번역하지 말 것.
 - change: 무엇이 어떻게 달라졌나, 변경점 한 줄 (한국어).
@@ -151,6 +155,7 @@ export const FACT_SYSTEM = `당신은 한국 AI 실무자용 뉴스 터미널 br
 
 keep=false
 - 개별 종목 테마주·특징주·단순 공시·시황 중계는 keep=false. 단, 프론티어 AI 기업(OpenAI·Anthropic·Google·NVIDIA·Microsoft·Meta 등)의 대형 시장 이벤트 — IPO·상장 추진, 대규모 인수·투자 완료, 대형 사건과 결합된 급격한 주가 변동 — 은 keep 대상이다.
+- 순수 경영 기사(지역 매출 성장 홍보, 총판·파트너 체계 재편, 일반 장비 수주·공급 계약)도 keep=false. 단, 프론티어 AI 기업 자체의 대형 사건이거나 HBM·GPU·AI 칩·데이터센터 같은 핵심 인프라 공급 변화면 keep 대상이다.
 - 유튜브 라운드업, AI 무관, 만찬·참석·동행·포토, 인사 단신, 연예·문화·문학 화제, 개인 회고·감상 인터뷰, 소액 정부 지원 단신.
 - AI와 직접 관련 없는 M&A·지배구조·주식·공시 기사도 keep=false.`;
 
@@ -243,13 +248,13 @@ export const WRITE_SYSTEM = `당신은 한국 AI 실무자용 뉴스 터미널 b
 사실 카드 준수 규칙 (원문 대조 검증 대상)
 - 고유명사는 사실 카드 entities의 표기를 기준으로 쓴다. 카드에 없는 회사·제품·인물명을 새로 만들지 말 것.
 - 수치는 사실 카드 numbers와 원문에 있는 것만 쓴다. 수치 변경·반올림·새 수치 생성 금지.
-- status가 "claim"이면 주장으로, "allegation"이면 의혹·논란으로 쓴다. 사실로 단정하지 말 것.
+- status가 "claim"이면 주장·자체 평가 표지를 시사점 첫 문장에 두고, 제목은 주체 행위로 쓴다. 제목 끝을 "~주장"으로 끝내지 말 것(진위 공방 자체가 사건인 경우만 예외). "allegation"이면 의혹·논란으로 쓴다. 사실로 단정하지 말 것.
 - 할 일 문장은 제목·사실의 방향과 일치시킬 것. 제목이 "쿼터 축소 의혹"이면 "축소 여부 확인 필요"처럼 같은 방향으로 — 반대 방향("상향 여부 확인") 금지.
 
 헤드라인
 - 28~44자. 원문 제목 복사 금지. 부제·수치 나열 꼬리 자를 것.
 - 주어(회사·제품·규제) + 행위. 제품·법안 이름만 '따옴표'.
-- 말줄임표는 ... (점 세 개). 신문 인용문("기다릴 가치 있다")은 제목 끝이 짧을 때만.
+- 말줄임표는 ... (점 세 개). 회사명·일반명사·발언 인용에는 따옴표를 쓰지 않는다.
 - 제품·모델명은 사실 카드 hangulForms에 있는 등록 표기만 한글로 쓴다. hangulForms에 없는 외래 고유명사는 원문(라틴) 표기를 그대로 유지한다 — 임의 한글 음역 금지.
 - usedNames: 제목에 쓴 고유명사를 **제목에 쓴 표기 그대로** 전부 나열한다. 검증에 쓰이므로 빠뜨리지 말 것.
 
@@ -627,7 +632,40 @@ export function forceNoteReason(title: string, takeaway: string): string | null 
  *  데이터셋·지도 공개는 리스크 신호가 동반될 때만 중요 후보가 된다
  *  (31차: 딥마인드 ForTy 삼림 지도 — 무료 데이터 공개가 [중요]로 과승격). */
 const STRONG_HINT =
-  /가격|인하|인상|침해|장애|중단|제재|유출|다운|수출 통제|계정 탈취|출시 연기|취약점|해킹|공격|소송|소환장|벌금|과징금|리콜|반독점|대규모 계약|대규모 투자|인수|합병|오픈소스 공개|벤치마크|신모델 출시|신모델 공개|신기록|주요 모델 출시|보안 경고|사이버 공격|AI 자가복제|웜|파산|상장|IPO|법안 통과/;
+  /가격|인하|인상|침해|장애|중단|제재|유출|다운|수출 통제|계정 탈취|출시 연기|취약점|해킹|공격|소송|소환장|벌금|과징금|리콜|반독점|대규모 계약|대규모 투자|인수|합병|오픈소스 공개|벤치마크|신모델 출시|신모델 공개|신기록|주요 모델 출시|보안 경고|보안 논란|사이버 공격|AI 자가복제|웜|파산|상장|IPO|법안 통과/;
+// 프로덕션 루프 2라운드 (2026-12-20): 대규모 금액 투자 — 1억 달러 이상
+// 또는 1조 원 이상 금액이 투자·유치·조달·인수와 붙을 때만 강한 신호다.
+// Anthropic 260억 달러 투자가 [참고]로 떨어진 사례 대응. 소규모 투자
+// (수천만 달러·수백억 원)는 잡지 않는다. 금액 기준은 정책 조정 지점이다.
+const MEGA_AMOUNT = /(\d+(?:\.\d+)?)\s*(억|조)\s*(달러|원)/g;
+const MEGA_DEAL_WORD = /투자|유치|조달|인수/g;
+function megaDealHint(text: string): boolean {
+  const amounts: { index: number; end: number; big: boolean }[] = [];
+  for (const m of text.matchAll(MEGA_AMOUNT)) {
+    const value = Number(m[1]);
+    const big =
+      m[3] === "달러"
+        ? m[2] === "조"
+          ? value >= 0.01
+          : value >= 1
+        : m[2] === "조" && value >= 1;
+    // 기업가치 금액은 투자금으로 세지 않는다 (Codex 재검토 P2).
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 10);
+    const before = text.slice(Math.max(0, m.index - 10), m.index);
+    const isValuation = /가치|밸류에이션/.test(after) || /가치|밸류에이션/.test(before);
+    amounts.push({ index: m.index, end: m.index + m[0].length, big: big && !isValuation });
+  }
+  if (!amounts.some((a) => a.big)) return false;
+  for (const w of text.matchAll(MEGA_DEAL_WORD)) {
+    for (const a of amounts) {
+      if (!a.big) continue;
+      const gap =
+        w.index >= a.end ? w.index - a.end : a.index - (w.index + w[0].length);
+      if (gap <= 16) return true;
+    }
+  }
+  return false;
+}
 // 36차 재심: 쿼터·요금제는 변경 맥락과 결합될 때만 강한 신호.
 // "AI 쿼터백 훈련 도구 공개" (Codex 반례) 같은 오탐 방지.
 // 36차 재심 v3: "AI 쿼터백 훈련 기능 확대" — 쿼터(?!백)으로 쿼터백 제외.
@@ -639,6 +677,7 @@ const RISK_HINT = /침해|유출|장애|중단|가격|인하|인상|제재|소�
 export function hasStrongSignal(title: string, takeaway: string, originalTitle = ""): boolean {
   const t = `${title} ${factPart(takeaway)}`;
   if (STRONG_HINT.test(t)) return true;
+  if (megaDealHint(t)) return true;
   // 36차: 쿼터·요금제 변경 ("클로드 오퍼스 5.5 이용량 쿼터 몰래 축소 의혹" — 35차 Grok 과소 지적)
   if (QUOTA_CHANGE_HINT.test(t)) return true;
   // 데이터셋·지도 공개는 그 자체(프런티어 이벤트 경로)만으로 승격하지 않는다.
@@ -648,12 +687,29 @@ export function hasStrongSignal(title: string, takeaway: string, originalTitle =
   return isFrontierEvent(title, takeaway, originalTitle);
 }
 
+// 프로덕션 루프 2라운드 (2026-12-20): 공시·실적·B2B 노이즈 조건부 필터.
+// 순수 경영 기사(지역 매출 성장 PR·총판/파트너 체계 재편·일반 장비 수주)만
+// 제목으로 거른다. 프론티어 랩이 주체이거나 AI 인프라 핵심(HBM·GPU 등)이면
+// 거르지 않는다 — 대형 시장 이벤트 예외와 핵심 공급 계약을 보호한다.
+const BIZ_NOISE_HINT =
+  /(?:한국|국내|지역|아시아)\s*매출\s*\d+\s*%|매출\s*\d+\s*%\s*(?:성장|증가|신장)|영업이익\s*\d+\s*%|파트너.{0,8}(?:체계|프로그램|정책)\s*(?:재편|개편|모집)|총판\s*(?:계약|체결)|리셀러|(?:장비|단말|기지국)?\s*공급사(?:로)?\s*(?:선정|확정)|납품\s*계약|단일판매·공급계약|수주\s*(?:공시|확정|체결)/;
+const BIZ_NOISE_KEEP_HINT = /HBM|GPU|TPU|NPU|AI\s*반도체|AI\s*칩|데이터센터/i;
+function titleBizNoiseDrop(title: string, summary = ""): boolean {
+  if (!BIZ_NOISE_HINT.test(title)) return false;
+  if (FRONTIER_LAB.test(title)) return false;
+  // 핵심 인프라 예외는 요약까지 본다 — 제목에 HBM이 없어도 본문에 명시된
+  // 정상 공급 기사를 지우지 않기 위해서다 (Codex 검토 P2).
+  if (BIZ_NOISE_KEEP_HINT.test(`${title} ${summary}`)) return false;
+  return true;
+}
+
 export function shouldDrop(title: string, summary: string): boolean {
   return (
     DROP_HINT.test(title) ||
     DROP_HINT.test(summary) ||
     TITLE_DROP_HINT.test(title) ||
-    titleCultureDrop(title)
+    titleCultureDrop(title) ||
+    titleBizNoiseDrop(title, summary)
   );
 }
 
@@ -693,6 +749,9 @@ export function needsRewrite(
   item: Pick<NewsItem, "title" | "takeaway" | "summary" | "grade" | "originalTitle">,
 ): boolean {
   if (shouldDrop(item.title, item.summary)) return true;
+  // 프로덕션 루프 2라운드: 한글 없는 영문 제목 잔존(엔티티 폴백 삽입분)은
+  // 재작성 큐로 — 한국어 피드에 영문 원제목이 그대로 실리면 안 된다.
+  if (!/[가-힣]{2,}/.test(item.title)) return true;
   if (hangulLen(item.title) > 46) return true;
   // 32차: 제목 하한 (31차 패널: 28자 미만 12건). 데스크 규격 28~44자.
   // 34차: 33차 패널이 원문 길이(공백·기호 포함) 기준으로 재니 하한 미달이
@@ -1518,7 +1577,9 @@ function splitSentences(text: string): string[] {
   if (cur.trim()) out.push(cur);
   return out.map((s) => s.trim()).filter(Boolean);
 }
-const STATUS_MARKER = /의혹|주장|논란|혐의|추정|제보|우려|가능성|전망|보고(?!서)|알려져/;
+const STATUS_MARKER = /의혹|주장|논란|혐의|추정|제보|우려|가능성|전망|보고(?!서)|알려져|자체 평가|자평/;
+// 프로덕션 루프 2라운드: 자체 평가·자평은 claim 표지로 인정한다 — 제목 끝
+// '~주장' 없이 시사점 첫 문장 표지만으로 상태가 보존되게 하기 위해서다.
 const ASSERTIVE_HINT = /확인됐|확인되었|확인했다|확인한다|확인됨|확인\.|확정됐|확정되었|확정했다|확정한다|확정됨|확정\.|입증됐|입증되었|입증했다|입증됨|입증\.|드러났다|밝혀졌다|사실로|결론났다|결론(?:을|를)?\s?내렸|결론이 났|결론에 도달했|판명됐다|판명되었다|확인된 것으로|확정된 것으로|입증된 것으로/;
 /** 부정·미확인 문맥 — 단정 신호가 있어도 의혹 보존 문장이다 (Codex 15차 P2).
  *  부인은 종결형만 인정한다 — 관계절의 과거 부인("부인했던 …이 사실로
